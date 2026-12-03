@@ -1,0 +1,4 @@
+# Medicaid EBV Detector is 100% self-contained standard library Python
+# No pip dependencies are required.
+setuptools>=61.0
+

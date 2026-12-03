@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Medicaid Provider Fraud Intelligence — EBV Detector (React 18)</title>
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- React 18, ReactDOM, and Babel Standalone for JSX -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#eff6ff',
+              500: '#3b82f6',
+              600: '#2563eb',
+              700: '#1d4ed8',
+              900: '#1e3a8a',
+            }
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    /* Custom scrollbar & animations */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+    .pulse-dot {
+      animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: .4; }
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased selection:bg-blue-600 selection:text-white">
+
+  <!-- Root mount point for React -->
+  <div id="root"></div>
+
+  <!-- React 18 JSX Application -->
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useCallback } = React;
+
+    // --- MAIN APP COMPONENT ---
+    function App() {
+      const [activeTab, setActiveTab] = useState('enrollment');
+      const [scenarios, setScenarios] = useState({});
+      const [selectedScenarioKey, setSelectedScenarioKey] = useState('');
+      const [loading, setLoading] = useState(false);
+      const [result, setResult] = useState(null);
+      const [seeds, setSeeds] = useState([]);
+      const [auditLogs, setAuditLogs] = useState([]);
+      const [copiedSha, setCopiedSha] = useState(false);
+
+      // Form state for enrollment
+      const [formData, setFormData] = useState({
+        legal_business_name: 'Sample Healthcare LLC',
+        npi: '1900000001',
+        tin: '56-1234567',
+        service_category: 'BEHAVIORAL_HEALTH',
+        formation_date: '2026-01-24',
+        application_date: '2026-02-01',
+        phone: '555-555-8822',
+        address_line1: '1204 Main St',
+        address_line2: 'PMB 402',
+        city: 'Riverton',
+        state: 'XX',
+        zip5: '00101',
+        is_cmra: false,
+        is_po_box: false,
+        is_virtual: false,
+        is_residential: false,
+        eft_routing: '999000196',
+        eft_account: '5544332211',
+        person_name: 'Victor Vanish',
+        person_role: 'OWNER',
+        person_pct: '100',
+        ssn_last4: '4912',
+        dob: '1992-04-18',
+        device_id: 'DEV-TEST-001',
+        holding_org_id: '',
+        upstream_owner_id: '',
+        upstream_pct: '',
+        policy_text: 'Standard behavioral health compliance and clinical operating procedures manual.'
+      });
+
+      // Claims surveillance form state
+      const [claimsData, setClaimsData] = useState({
+        npi: '1900000056',
+        service_category: 'BEHAVIORAL_HEALTH',
+        months_enrolled: 3,
+        total_paid_30d: 186000,
+        max_daily_hours: 36,
+        inpatient_overlaps: 3,
+        post_mortem_claims: 2,
+        migrating_patients: 30
+      });
+      const [claimsResult, setClaimsResult] = useState(null);
+      const [claimsLoading, setClaimsLoading] = useState(false);
+
+      // Fetch pre-configured scenarios and seeds on mount
+      useEffect(() => {
+        fetch('/api/scenarios')
+          .then(res => res.json())
+          .then(data => setScenarios(data))
+          .catch(err => console.error('Error fetching scenarios:', err));
+
+        fetch('/api/seeds')
+          .then(res => res.json())
+          .then(data => setSeeds(data))
+          .catch(err => console.error('Error fetching seeds:', err));
+      }, []);
+
+      // Fetch audit logs when tab selected
+      useEffect(() => {
+        if (activeTab === 'audit') {
+          fetch('/api/audit-trail')
+            .then(res => res.json())
+            .then(data => setAuditLogs(data))
+            .catch(err => console.error('Error fetching audit:', err));
+        }
+      }, [activeTab]);
+
+      // Handle preset selection
+      const handleSelectScenario = (key) => {
+        setSelectedScenarioKey(key);
+        if (!key || !scenarios[key]) return;
+        const sc = scenarios[key];
+
+        const p = sc.disclosed_persons && sc.disclosed_persons[0] ? sc.disclosed_persons[0] : {};
+        const addr = sc.primary_address || {};
+        const eft = sc.eft_account || {};
+
+        setFormData({
+          legal_business_name: sc.legal_business_name || '',
+          npi: sc.npi || '',
+          tin: sc.tin || '',
+          service_category: sc.service_category || 'BEHAVIORAL_HEALTH',
+          formation_date: sc.formation_date || '',
+          application_date: sc.application_date || '',
+          phone: sc.phone || '',
+          address_line1: addr.address_line1 || '',
+          address_line2: addr.address_line2 || '',
+          city: addr.city || 'Riverton',
+          state: addr.state || 'XX',
+          zip5: addr.zip5 || '00101',
+          is_cmra: !!addr.is_cmra,
+          is_po_box: !!addr.is_po_box,
+          is_virtual: !!(addr.is_virtual_mailbox || addr.is_pmb),
+          is_residential: (addr.rdi === 'RESIDENTIAL'),
+          eft_routing: eft.routing_number || '',
+          eft_account: eft.account_number || '',
+          person_name: p.first_name ? `${p.first_name} ${p.last_name}`.trim() : '',
+          person_role: p.role || 'OWNER',
+          person_pct: p.direct_ownership_pct !== undefined ? String(p.direct_ownership_pct * 100) : '100',
+          ssn_last4: p.ssn_last4 || '',
+          dob: p.date_of_birth || '',
+          device_id: sc.device_fingerprint_id || '',
+          holding_org_id: sc.holding_org_id || '',
+          upstream_owner_id: sc.upstream_owner_id || '',
+          upstream_pct: sc.upstream_pct !== undefined ? String(sc.upstream_pct) : '',
+          policy_text: sc.policy_manual_text || ''
+        });
+      };
+
+      const handleInputChange = (field, value) => {
+        setFormData(prev => ({ ...prev, [field]: value }));
+      };
+
+      const handleResetForm = () => {
+        setSelectedScenarioKey('');
+        setResult(null);
+        setFormData({
+          legal_business_name: '',
+          npi: '',
+          tin: '',
+          service_category: 'FAMILY_PRACTICE',
+          formation_date: '2026-01-01',
+          application_date: '2026-02-01',
+          phone: '',
+          address_line1: '',
+          address_line2: '',
+          city: 'Riverton',
+          state: 'XX',
+          zip5: '00101',
+          is_cmra: false,
+          is_po_box: false,
+          is_virtual: false,
+          is_residential: false,
+          eft_routing: '',
+          eft_account: '',
+          person_name: '',
+          person_role: 'OWNER',
+          person_pct: '100',
+          ssn_last4: '',
+          dob: '',
+          device_id: 'DEV-USER-001',
+          holding_org_id: '',
+          upstream_owner_id: '',
+          upstream_pct: '',
+          policy_text: ''
+        });
+      };
+
+      // Submit screening to API
+      const handleScreening = async (e) => {
+        if (e) e.preventDefault();
+        setLoading(true);
+
+        const cleanPersonName = (formData.person_name || '').trim();
+        const nameParts = cleanPersonName ? cleanPersonName.split(/\s+/) : [];
+        const firstName = nameParts[0] || '';
+        const lastName = nameParts.slice(1).join(' ');
+
+        const upPct = parseFloat(formData.upstream_pct);
+        const personPct = parseFloat(formData.person_pct);
+
+        const hasAddressInput = Boolean(
+          (formData.address_line1 || '').trim() ||
+          formData.is_cmra ||
+          formData.is_po_box ||
+          formData.is_virtual
+        );
+        const hasEftInput = Boolean(
+          (formData.eft_routing || '').trim() ||
+          (formData.eft_account || '').trim()
+        );
+        const hasPersonInput = Boolean(cleanPersonName || (formData.ssn_last4 || '').trim());
+
+        // A preset can hold details the form has no inputs for (extra locations, parent organizations,
+        // clinicians, further owners). Send them too, so the result covers the whole application.
+        const preset = scenarios[selectedScenarioKey] || {};
+        const presetAddr = preset.primary_address || {};
+
+        const payload = {
+          ...preset,
+          legal_business_name: (formData.legal_business_name || '').trim(),
+          npi: (formData.npi || '').trim(),
+          tin: (formData.tin || '').trim(),
+          service_category: formData.service_category,
+          formation_date: formData.formation_date || '',
+          application_date: formData.application_date || '2026-02-01',
+          phone: (formData.phone || '').trim(),
+          primary_address: hasAddressInput ? {
+            ...presetAddr,
+            address_line1: (formData.address_line1 || '').trim(),
+            address_line2: (formData.address_line2 || '').trim(),
+            city: (formData.city || '').trim() || 'Riverton',
+            state: (formData.state || '').trim() || 'XX',
+            zip5: (formData.zip5 || '').trim() || '00101',
+            is_cmra: !!formData.is_cmra,
+            is_po_box: !!formData.is_po_box,
+            is_virtual_mailbox: !!formData.is_virtual,
+            is_pmb: !!formData.is_virtual,
+            rdi: formData.is_residential ? 'RESIDENTIAL' : 'COMMERCIAL'
+          } : null,
+          eft_account: hasEftInput ? {
+            routing_number: (formData.eft_routing || '').trim(),
+            account_number: (formData.eft_account || '').trim()
+          } : null,
+          disclosed_persons: hasPersonInput ? [{
+            first_name: firstName,
+            last_name: lastName,
+            role: formData.person_role,
+            direct_ownership_pct: !isNaN(personPct) ? personPct / 100.0 : 1.0,
+            ssn_last4: (formData.ssn_last4 || '').trim(),
+            date_of_birth: formData.dob || ''
+          }, ...(preset.disclosed_persons || []).slice(1)] : [],
+          device_fingerprint_id: (formData.device_id || '').trim() || null,
+          holding_org_id: (formData.holding_org_id || '').trim(),
+          upstream_owner_id: (formData.upstream_owner_id || '').trim(),
+          upstream_pct: !isNaN(upPct) ? upPct / 100.0 : 0.0,
+          policy_manual_text: formData.policy_text || ''
+        };
+
+        try {
+          const res = await fetch('/api/evaluate/enrollment', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json();
+          if (!res.ok || data.error) {
+            alert('Screening error: ' + (data.error || 'Server error ' + res.status));
+          } else {
+            setResult(data);
+          }
+        } catch (err) {
+          alert('Network / evaluation error: ' + err.message);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      // Submit claims surveillance
+      const handleClaimsSubmit = async (e) => {
+        if (e) e.preventDefault();
+        setClaimsLoading(true);
+        try {
+          const res = await fetch('/api/evaluate/claims', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(claimsData)
+          });
+          const data = await res.json();
+          if (!res.ok || data.error) {
+            alert('Claims error: ' + (data.error || 'Server error ' + res.status));
+          } else {
+            setClaimsResult(data);
+          }
+        } catch (err) {
+          alert('Claims evaluation failed: ' + err.message);
+        } finally {
+          setClaimsLoading(false);
+        }
+      };
+
+      const copyToClipboard = (text) => {
+        navigator.clipboard.writeText(text);
+        setCopiedSha(true);
+        setTimeout(() => setCopiedSha(false), 2000);
+      };
+
+      return (
+        <div className="flex flex-col min-h-screen">
+
+          {/* HEADER BAR */}
+          <header className="bg-slate-900 border-b border-slate-800 sticky top-0 z-50 px-6 py-4 flex flex-wrap items-center justify-between gap-4 shadow-xl">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                </svg>
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="font-bold text-slate-100 text-base sm:text-lg tracking-tight">Medicaid Provider Fraud Intelligence</h1>
+                  <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/30">React 18</span>
+                  <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span> Human Review
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400">Targeting "Enroll, Bill, Vanish" (EBV) Sham Providers & Straw Nominee Rings</p>
+              </div>
+            </div>
+
+            {/* Navigation Tabs */}
+            <nav className="flex items-center gap-1 bg-slate-950/60 p-1 rounded-lg border border-slate-800">
+              <button
+                onClick={() => setActiveTab('enrollment')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all ${activeTab === 'enrollment' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                Enrollment Screening
+              </button>
+              <button
+                onClick={() => setActiveTab('claims')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all ${activeTab === 'claims' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                Claims Surveillance
+              </button>
+              <button
+                onClick={() => setActiveTab('seeds')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all ${activeTab === 'seeds' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                Seed Registry
+              </button>
+              <button
+                onClick={() => setActiveTab('audit')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all ${activeTab === 'audit' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                Audit Log
+              </button>
+            </nav>
+          </header>
+
+          {/* MAIN CONTENT AREA */}
+          <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+
+            {/* TAB 1: ENROLLMENT SCREENING */}
+            {activeTab === 'enrollment' && (
+              <div className="space-y-6">
+
+                {/* Demonstration Preset Bar */}
+                <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 shadow-lg backdrop-blur">
+                  <div className="flex items-center gap-3 flex-1 min-w-[320px]">
+                    <span className="text-xs font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">Load Pre-Configured Test Case:</span>
+                    <select
+                      value={selectedScenarioKey}
+                      onChange={(e) => handleSelectScenario(e.target.value)}
+                      className="bg-slate-950 border border-slate-700 text-slate-200 text-xs rounded-lg px-3 py-2 flex-1 outline-none focus:border-blue-500 font-medium"
+                    >
+                      <option value="">-- Select a Real-World Scenario to Populate Form --</option>
+                      <option value="control">Control: Lakeview Pediatrics PLLC (Legitimate Established 2012)</option>
+                      <option value="scenario1">Scenario 1: Apex Autism LLC (Formed 8d Ago + Mailbox Store CMRA)</option>
+                      <option value="scenario2">Scenario 2: Horizon Community Recovery (Straw Owner + 48% Excluded Felon)</option>
+                      <option value="scenario3">Scenario 3: Beacon Southern Healthcare (Phoenix Re-Entry with Terminated EFT)</option>
+                      <option value="scenario4">Scenario 4: Serenity Community Living (Cloned Policy Manual Ring)</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={handleResetForm}
+                      className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+                    >
+                      Reset Form
+                    </button>
+                  </div>
+                </div>
+
+                {/* Grid: Left = Form, Right = Assessment Card */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+                  {/* FORM COLUMN (5 Cols on large screen) */}
+                  <div className="lg:col-span-6 bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-xl backdrop-blur space-y-5">
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+                      <div>
+                        <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
+                          <svg className="w-5 h-5 text-blue-400" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                            <path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                          </svg>
+                          Provider Application Form
+                        </h2>
+                        <p className="text-xs text-slate-400">Captures disclosures required by 42 CFR Part 455</p>
+                      </div>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-400">Checkpoint 1</span>
+                    </div>
+
+                    <form id="enrollment-form" onSubmit={handleScreening} className="space-y-4 text-xs">
+
+                      {/* Basic Org Info */}
+                      <div className="space-y-1">
+                        <label className="font-semibold text-slate-300">Legal Business Name</label>
+                        <input
+                          type="text"
+                          value={formData.legal_business_name}
+                          onChange={(e) => handleInputChange('legal_business_name', e.target.value)}
+                          placeholder="e.g. Lakeview Behavioral Health LLC"
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none focus:border-blue-500"
+                          required
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="font-semibold text-slate-300">NPI Number (10 Digits)</label>
+                          <input
+                            type="text"
+                            value={formData.npi}
+                            onChange={(e) => handleInputChange('npi', e.target.value)}
+                            placeholder="e.g. 1900000046"
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none focus:border-blue-500 font-mono"
+                            required
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="font-semibold text-slate-300">Tax ID (TIN / EIN)</label>
+                          <input
+                            type="text"
+                            value={formData.tin}
+                            onChange={(e) => handleInputChange('tin', e.target.value)}
+                            placeholder="56-XXXXXXX"
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none focus:border-blue-500 font-mono"
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="font-semibold text-slate-300">Service Category</label>
+                          <select
+                            value={formData.service_category}
+                            onChange={(e) => handleInputChange('service_category', e.target.value)}
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100 outline-none focus:border-blue-500"
+                          >
+                            <option value="PEDIATRIC_CLINIC">Pediatric Clinic (Limited Risk)</option>
+                            <option value="FAMILY_PRACTICE">Family Practice (Limited Risk)</option>
+                            <option value="COMMUNITY_HEALTH_FQHC">Community Health FQHC (Limited)</option>
+                            <option value="BEHAVIORAL_HEALTH">Behavioral Health / SUD (Moderate)</option>
+                            <option value="AUTISM_CLINIC_FACILITY">Autism ABA Clinic (Moderate)</option>
+                            <option value="PSYCHIATRIC_REHAB">Psychiatric Rehabilitation (Moderate)</option>
+                            <option value="SOBER_LIVING_FACILITY">Sober Living Facility (Moderate)</option>
+                            <option value="ADULT_DAY_CARE">Adult Day Care (Moderate)</option>
+                            <option value="HCBS">HCBS Personal Care (High Risk)</option>
+                            <option value="HOSPICE">Hospice (High Risk)</option>
+                            {/* A category without its own entry must show as itself, not as the first option */}
+                            {!['PEDIATRIC_CLINIC', 'FAMILY_PRACTICE', 'COMMUNITY_HEALTH_FQHC', 'BEHAVIORAL_HEALTH',
+                               'AUTISM_CLINIC_FACILITY', 'PSYCHIATRIC_REHAB', 'SOBER_LIVING_FACILITY', 'ADULT_DAY_CARE',
+                               'HCBS', 'HOSPICE'].includes(formData.service_category) && (
+                              <option value={formData.service_category}>{formData.service_category}</option>
+                            )}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="font-semibold text-slate-300">SoS Formation Date</label>
+                          <input
+                            type="date"
+                            value={formData.formation_date}
+                            onChange={(e) => handleInputChange('formation_date', e.target.value)}
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none focus:border-blue-500"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Practice Address & USPS Flags */}
+                      <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-200">Practice Location & Address Hygiene</span>
+                          <span className="text-[10px] text-blue-400 font-semibold uppercase">Address Policy Check</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="col-span-2 space-y-1">
+                            <label className="text-slate-400">Street Address Line 1</label>
+                            <input
+                              type="text"
+                              value={formData.address_line1}
+                              onChange={(e) => handleInputChange('address_line1', e.target.value)}
+                              placeholder="1204 Main St"
+                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-slate-400">Suite / PMB #</label>
+                            <input
+                              type="text"
+                              value={formData.address_line2}
+                              onChange={(e) => handleInputChange('address_line2', e.target.value)}
+                              placeholder="PMB 402"
+                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={formData.city}
+                            onChange={(e) => handleInputChange('city', e.target.value)}
+                            placeholder="City"
+                            className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={formData.state}
+                            onChange={(e) => handleInputChange('state', e.target.value)}
+                            placeholder="State"
+                            className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={formData.zip5}
+                            onChange={(e) => handleInputChange('zip5', e.target.value)}
+                            placeholder="Zip"
+                            className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none font-mono"
+                          />
+                        </div>
+
+                        {/* USPS Checkboxes */}
+                        <div className="flex flex-wrap gap-3 pt-1">
+                          <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={formData.is_cmra}
+                              onChange={(e) => handleInputChange('is_cmra', e.target.checked)}
+                              className="rounded bg-slate-900 border-slate-700 text-blue-600 focus:ring-0"
+                            />
+                            CMRA (Mailbox Store)
+                          </label>
+                          <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={formData.is_po_box}
+                              onChange={(e) => handleInputChange('is_po_box', e.target.checked)}
+                              className="rounded bg-slate-900 border-slate-700 text-blue-600 focus:ring-0"
+                            />
+                            PO Box
+                          </label>
+                          <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={formData.is_virtual}
+                              onChange={(e) => handleInputChange('is_virtual', e.target.checked)}
+                              className="rounded bg-slate-900 border-slate-700 text-blue-600 focus:ring-0"
+                            />
+                            Virtual Mailbox / PMB
+                          </label>
+                          <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={formData.is_residential}
+                              onChange={(e) => handleInputChange('is_residential', e.target.checked)}
+                              className="rounded bg-slate-900 border-slate-700 text-blue-600 focus:ring-0"
+                            />
+                            Residential Delivery (RDI)
+                          </label>
+                        </div>
+                      </div>
+
+                      {/* EFT Banking Info */}
+                      <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-200">Electronic Funds Transfer (EFT) Banking</span>
+                          <span className="text-[10px] text-amber-400 font-semibold uppercase">Shared Bank Re-Entry Check</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-slate-400">Routing Number</label>
+                            <input
+                              type="text"
+                              value={formData.eft_routing}
+                              onChange={(e) => handleInputChange('eft_routing', e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-slate-400">Account Number</label>
+                            <input
+                              type="text"
+                              value={formData.eft_account}
+                              onChange={(e) => handleInputChange('eft_account', e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none font-mono"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Ownership Disclosures & Corporate Structure */}
+                      <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-200">Ownership & Corporate Hierarchy</span>
+                          <span className="text-[10px] text-indigo-400 font-semibold uppercase">Indirect Traversal</span>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="col-span-2 space-y-1">
+                            <label className="text-slate-400">Disclosed Direct Owner Name</label>
+                            <input
+                              type="text"
+                              value={formData.person_name}
+                              onChange={(e) => handleInputChange('person_name', e.target.value)}
+                              placeholder="e.g. Victor Vanish"
+                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-slate-400">Direct Equity %</label>
+                            <input
+                              type="number"
+                              value={formData.person_pct}
+                              onChange={(e) => handleInputChange('person_pct', e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <label className="text-slate-400">Owner SSN Last 4</label>
+                            <input
+                              type="text"
+                              value={formData.ssn_last4}
+                              onChange={(e) => handleInputChange('ssn_last4', e.target.value)}
+                              maxLength="4"
+                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none font-mono"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-slate-400">Date of Birth</label>
+                            <input
+                              type="date"
+                              value={formData.dob}
+                              onChange={(e) => handleInputChange('dob', e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Optional upstream fields */}
+                        <div className="pt-2 border-t border-slate-800 space-y-1">
+                          <label className="text-slate-400">Upstream Parent Holding Entity & Ultimate Owner</label>
+                          <div className="grid grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              placeholder="Parent Holding Co ID"
+                              value={formData.holding_org_id}
+                              onChange={(e) => handleInputChange('holding_org_id', e.target.value)}
+                              className="bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100 outline-none font-mono text-[11px]"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Upstream Owner ID / Seed"
+                              value={formData.upstream_owner_id}
+                              onChange={(e) => handleInputChange('upstream_owner_id', e.target.value)}
+                              className="bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100 outline-none font-mono text-[11px]"
+                            />
+                            <input
+                              type="number"
+                              placeholder="Upstream %"
+                              value={formData.upstream_pct}
+                              onChange={(e) => handleInputChange('upstream_pct', e.target.value)}
+                              className="bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100 outline-none font-mono text-[11px]"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Policy Manual Narrative for MinHash */}
+                      <div className="space-y-1">
+                        <label className="font-semibold text-slate-300">Compliance & Clinical Operating Manual (MinHash Template Check)</label>
+                        <textarea
+                          rows="3"
+                          value={formData.policy_text}
+                          onChange={(e) => handleInputChange('policy_text', e.target.value)}
+                          placeholder="Paste policy and procedure manual narrative..."
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-slate-200 outline-none focus:border-blue-500 font-mono text-[11px]"
+                        ></textarea>
+                      </div>
+
+                      {/* Action Buttons */}
+                      <div className="pt-3 flex items-center gap-3">
+                        <button
+                          type="submit"
+                          disabled={loading}
+                          className="flex-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-2.5 px-4 rounded-xl shadow-lg transition flex items-center justify-center gap-2"
+                        >
+                          {loading ? (
+                            <>
+                              <svg className="animate-spin w-4 h-4 text-white" fill="none" viewBox="0 0 24 24">
+                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                              </svg>
+                              Running Multi-Layer Inference...
+                            </>
+                          ) : (
+                            <>
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
+                                <path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+                              </svg>
+                              Run Fraud & Risk Screening
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                    </form>
+                  </div>
+
+                  {/* ASSESSMENT & DECISION RESULTS COLUMN (6 Cols) */}
+                  <div className="lg:col-span-6 space-y-6">
+
+                    {!result && !loading && (
+                      <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-12 text-center flex flex-col items-center justify-center space-y-3 min-h-[480px]">
+                        <div className="w-14 h-14 rounded-2xl bg-slate-800/60 border border-slate-700/60 flex items-center justify-center text-slate-400">
+                          <svg className="w-7 h-7" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
+                            <path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                          </svg>
+                        </div>
+                        <h3 className="font-bold text-slate-200 text-base">Real-Time Evaluation Results</h3>
+                        <p className="text-xs text-slate-400 max-w-sm">
+                          Select a pre-configured scenario from the top bar or fill the application form, then click <strong>Run Fraud & Risk Screening</strong> to see full statutory findings and graph analytics.
+                        </p>
+                      </div>
+                    )}
+
+                    {loading && (
+                      <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-12 text-center flex flex-col items-center justify-center space-y-4 min-h-[480px]">
+                        <div className="w-12 h-12 rounded-full border-4 border-blue-500 border-t-transparent animate-spin"></div>
+                        <p className="text-sm font-semibold text-slate-300">Traversing Relationship Graph & Running Fellegi-Sunter Matching...</p>
+                        <p className="text-xs text-slate-500">Checking prohibited address types, seed lists, and indirect ownership...</p>
+                      </div>
+                    )}
+
+                    {result && !loading && (
+                      <div className="space-y-4 animate-in fade-in duration-300">
+
+                        {/* DECISION STATUS HERO BANNER */}
+                        <div className={`p-5 rounded-2xl border shadow-xl flex items-start justify-between gap-4 ${
+                          (result.layer1_decision.status === 'DENIED_GROUNDS' || result.layer1_decision.status === 'GROUNDS_PENDING_HUMAN_DECISION')
+                            ? 'bg-red-500/10 border-red-500/40 text-red-200'
+                            : result.layer1_decision.status === 'REVIEW_REQUIRED'
+                            ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                            : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+                        }`}>
+                          <div className="space-y-1">
+                            <span className={`text-[10px] uppercase font-bold tracking-widest px-2.5 py-0.5 rounded-full inline-block mb-1 border ${
+                              (result.layer1_decision.status === 'DENIED_GROUNDS' || result.layer1_decision.status === 'GROUNDS_PENDING_HUMAN_DECISION')
+                                ? 'bg-red-500/20 text-red-300 border-red-500/30'
+                                : result.layer1_decision.status === 'REVIEW_REQUIRED'
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                            }`}>
+                              {result.layer1_decision.status}
+                            </span>
+                            <h3 className="font-extrabold text-lg sm:text-xl tracking-tight leading-tight">
+                              {(result.layer1_decision.status === 'DENIED_GROUNDS' || result.layer1_decision.status === 'GROUNDS_PENDING_HUMAN_DECISION') && 'POSSIBLE DENIAL GROUNDS (PENDING HUMAN DECISION)'}
+                              {result.layer1_decision.status === 'REVIEW_REQUIRED' && 'ELEVATED RISK / HUMAN REVIEW REQUIRED'}
+                              {result.layer1_decision.status === 'AUTO_APPROVE_ELIGIBLE' && 'VERIFIED CLEAN / AUTO-APPROVE ELIGIBLE'}
+                            </h3>
+                            <p className="text-xs opacity-90">{result.advisory_score.explanation_summary}</p>
+                          </div>
+                          <div className="text-right whitespace-nowrap">
+                            <div className="text-2xl sm:text-3xl font-black font-mono">
+                              {result.advisory_score.priority_score.toFixed(1)}
+                            </div>
+                            <span className="text-[10px] uppercase font-semibold text-slate-400">Queue Priority</span>
+                          </div>
+                        </div>
+
+                        {/* METRICS & ACA CATEGORICAL TIER */}
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 grid grid-cols-3 gap-3 text-center">
+                          <div className="space-y-0.5">
+                            <span className="text-[10px] text-slate-400 uppercase font-semibold">ACA Risk Tier</span>
+                            <div className="font-bold text-xs sm:text-sm text-blue-400">{result.layer1_decision.assigned_aca_risk_tier}</div>
+                            <span className="text-[10px] text-slate-500">42 CFR 455.450</span>
+                          </div>
+                          <div className="space-y-0.5 border-x border-slate-800">
+                            <span className="text-[10px] text-slate-400 uppercase font-semibold">Composite Risk</span>
+                            <div className={`font-bold text-xs sm:text-sm ${
+                              result.advisory_score.composite_risk_level === 'CRITICAL' ? 'text-red-400' :
+                              result.advisory_score.composite_risk_level === 'HIGH' ? 'text-amber-400' :
+                              result.advisory_score.composite_risk_level === 'MEDIUM' ? 'text-yellow-400' : 'text-emerald-400'
+                            }`}>
+                              {result.advisory_score.composite_risk_level}
+                            </div>
+                            <span className="text-[10px] text-slate-500">Assistive Layer 2</span>
+                          </div>
+                          <div className="space-y-0.5">
+                            <span className="text-[10px] text-slate-400 uppercase font-semibold">Auto-Approve</span>
+                            <div className={`font-bold text-xs sm:text-sm ${result.layer1_decision.can_auto_approve ? 'text-emerald-400' : 'text-red-400'}`}>
+                              {result.layer1_decision.can_auto_approve ? 'ELIGIBLE' : 'PROHIBITED'}
+                            </div>
+                            <span className="text-[10px] text-slate-500">Rules Gate</span>
+                          </div>
+                        </div>
+
+                        {/* FEATURE CONTRIBUTIONS BREAKDOWN */}
+                        {result.advisory_score.feature_contributions && Object.keys(result.advisory_score.feature_contributions).length > 0 && (
+                          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-200 uppercase tracking-wide">Family Score Attribution (Sums to {result.advisory_score.priority_score.toFixed(1)})</span>
+                              <span className="text-[10px] text-slate-500">Saturating Transform</span>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              {Object.entries(result.advisory_score.feature_contributions).map(([fam, pts]) => (
+                                <span key={fam} className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-mono text-slate-200">
+                                  <span className="uppercase text-blue-400 font-bold">{fam}</span>: +{Number(pts).toFixed(1)}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* POSSIBLE GROUNDS (IF PRESENT) */}
+                        {result.layer1_decision.statutory_grounds && result.layer1_decision.statutory_grounds.length > 0 && (
+                          <div className="bg-red-950/40 border border-red-800/40 rounded-xl p-4 space-y-1.5">
+                            <div className="flex items-center gap-2 text-red-400 text-xs font-bold uppercase tracking-wider">
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                                <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+                              </svg>
+                              Possible Denial Grounds (a reviewer must confirm):
+                            </div>
+                            <ul className="list-disc list-inside text-xs text-red-200/90 space-y-1">
+                              {result.layer1_decision.statutory_grounds.map((g, i) => (
+                                <li key={i}>{g}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {/* RECOMMENDED REVIEW ACTIONS */}
+                        {result.advisory_score.recommended_review_actions && result.advisory_score.recommended_review_actions.length > 0 && (
+                          <div className="bg-blue-950/30 border border-blue-800/40 rounded-xl p-4 space-y-1.5">
+                            <div className="text-blue-400 text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                                <path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/>
+                              </svg>
+                              Recommended Reviewer Protocols:
+                            </div>
+                            <ul className="list-disc list-inside text-xs text-blue-200/90 space-y-1 font-medium">
+                              {result.advisory_score.recommended_review_actions.map((act, i) => (
+                                <li key={i}>{act}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {/* INDIRECT OWNERSHIP TREE */}
+                        {result.indirect_ownership && result.indirect_ownership.length > 0 && (
+                          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-200 uppercase tracking-wide">Indirect Corporate Tracing (42 CFR 455.104)</span>
+                              <span className="text-[10px] text-indigo-400 font-semibold font-mono">Threshold &gt;= 5.0%</span>
+                            </div>
+                            <div className="space-y-1.5">
+                              {result.indirect_ownership.map((ind, i) => (
+                                <div key={i} className="flex items-center justify-between bg-slate-950 p-2.5 rounded-lg border border-slate-800 text-xs">
+                                  <div>
+                                    <span className="font-mono text-slate-300 font-bold">{ind.upstream_entity_id}</span>
+                                    {ind.is_upstream_excluded_seed && (
+                                      <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/40">
+                                        EXCLUDED SEED
+                                      </span>
+                                    )}
+                                    {ind.seed_reason && <div className="text-[10px] text-red-400/80 mt-0.5">{ind.seed_reason}</div>}
+                                  </div>
+                                  <div className="text-right">
+                                    <span className="font-bold font-mono text-slate-100">{(ind.effective_indirect_pct * 100).toFixed(1)}%</span>
+                                    <div className="text-[10px] text-slate-500">Effective Equity</div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* SURFACED EXPLAINABLE EVIDENCE ITEMS */}
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-slate-200 uppercase tracking-wide">Surfaced Explainable Evidence Items ({result.advisory_score.evidence_items.length})</span>
+                            <span className="text-[10px] text-slate-500">NIST AI RMF Compliant</span>
+                          </div>
+                          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                            {result.advisory_score.evidence_items.map((ev, i) => (
+                              <div key={i} className="bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs space-y-1">
+                                <div className="flex items-center justify-between">
+                                  <span className="font-mono text-[11px] font-bold text-blue-400">[{ev.source_layer}] {ev.code}</span>
+                                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    ev.severity === 'CRITICAL' ? 'bg-red-500/20 text-red-400 border border-red-500/30' :
+                                    ev.severity === 'HIGH' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' :
+                                    'bg-blue-500/20 text-blue-400 border border-blue-500/30'
+                                  }`}>
+                                    {ev.severity}
+                                  </span>
+                                </div>
+                                <p className="text-slate-300 text-xs leading-relaxed">{ev.description}</p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* AUDIT RECORD BOX */}
+                        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 text-[11px] font-mono space-y-1.5 text-slate-400">
+                          <div className="flex items-center justify-between text-slate-300 font-bold uppercase tracking-wider text-[10px]">
+                            <span>Audit Record</span>
+                            <button
+                              onClick={() => copyToClipboard(result.audit_record.feature_vector_sha256)}
+                              className="text-blue-400 hover:text-blue-300 transition text-[10px] font-sans"
+                            >
+                              {copiedSha ? '✓ Copied' : 'Copy SHA-256'}
+                            </button>
+                          </div>
+                          <div className="truncate text-slate-300">
+                            SHA-256: <span className="text-blue-400">{result.audit_record.feature_vector_sha256}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span>Record ID: {result.audit_record.record_id}</span>
+                            <span>Chained Hash: {result.audit_record.audit_hash.substring(0, 24)}...</span>
+                          </div>
+                        </div>
+
+                      </div>
+                    )}
+
+                  </div>
+
+                </div>
+
+              </div>
+            )}
+
+            {/* TAB 2: CLAIMS SURVEILLANCE */}
+            {activeTab === 'claims' && (
+              <div className="max-w-4xl mx-auto space-y-6">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
+                      <svg className="w-5 h-5 text-amber-400" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                        <path d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/>
+                      </svg>
+                      Checkpoint 2: Early Billing Claims Surveillance Simulator
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Monitors providers during the first 6-12 months of billing to catch explosive ramps, impossible clinician hours (&gt;24h/day), hospital inpatient overlaps, and kickback patient migrations.
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleClaimsSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-300">Billing Provider NPI</label>
+                      <input
+                        type="text"
+                        value={claimsData.npi}
+                        onChange={(e) => setClaimsData({ ...claimsData, npi: e.target.value })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 font-mono outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-300">Service Category</label>
+                      <select
+                        value={claimsData.service_category}
+                        onChange={(e) => setClaimsData({ ...claimsData, service_category: e.target.value })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                      >
+                        <option value="BEHAVIORAL_HEALTH">Behavioral Health / SUD</option>
+                        <option value="SOBER_LIVING_FACILITY">Sober Living Facility</option>
+                        <option value="AUTISM_CLINIC_FACILITY">Autism ABA Clinic</option>
+                        <option value="HCBS">HCBS Personal Care</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-300">Months Enrolled</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="12"
+                        value={claimsData.months_enrolled}
+                        onChange={(e) => setClaimsData({ ...claimsData, months_enrolled: parseInt(e.target.value) || 1 })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-300">Total 30-Day Paid Volume ($)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={claimsData.total_paid_30d}
+                        onChange={(e) => setClaimsData({ ...claimsData, total_paid_30d: parseFloat(e.target.value) || 0 })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none font-mono"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-300">Max Daily Clinician Hours Billed</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={claimsData.max_daily_hours}
+                        onChange={(e) => setClaimsData({ ...claimsData, max_daily_hours: parseFloat(e.target.value) || 0 })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-300">Inpatient Hospital Overlap Claims</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={claimsData.inpatient_overlaps}
+                        onChange={(e) => setClaimsData({ ...claimsData, inpatient_overlaps: parseInt(e.target.value) || 0 })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-300">Post-Mortem Claims</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={claimsData.post_mortem_claims}
+                        onChange={(e) => setClaimsData({ ...claimsData, post_mortem_claims: parseInt(e.target.value) || 0 })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-300">Migrating Patients (from Suspended Provider)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={claimsData.migrating_patients}
+                        onChange={(e) => setClaimsData({ ...claimsData, migrating_patients: parseInt(e.target.value) || 0 })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2 pt-2">
+                      <button
+                        type="submit"
+                        disabled={claimsLoading}
+                        className="w-full bg-amber-600 hover:bg-amber-500 font-bold text-white py-2.5 rounded-xl transition text-xs flex items-center justify-center gap-2"
+                      >
+                        {claimsLoading ? 'Evaluating Claims Network...' : 'Evaluate Claims Surveillance'}
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Claims Output */}
+                  {claimsResult && (
+                    <div className="space-y-4 pt-4 border-t border-slate-800 animate-in fade-in">
+                      <div className={`p-4 rounded-xl border flex items-center justify-between ${
+                        claimsResult.trigger_payment_suspension
+                          ? 'bg-red-500/10 border-red-500/40 text-red-200'
+                          : claimsResult.evidence_items.length > 0
+                          ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                          : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+                      }`}>
+                        <div>
+                          <div className="font-bold text-sm">
+                            {claimsResult.trigger_payment_suspension ? 'SUSPENSION REVIEW RECOMMENDED - HUMAN DECISION (42 CFR 455.23)' : claimsResult.trigger_unannounced_site_visit ? 'SITE VISIT & REVALIDATION RECOMMENDED' : claimsResult.evidence_items.length > 0 ? 'DESK AUDIT RECOMMENDED' : 'NO UNUSUAL BILLING PATTERNS'}
+                          </div>
+                          <div className="text-xs opacity-90">{claimsResult.recommended_action}</div>
+                        </div>
+                        <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full uppercase ${
+                          claimsResult.trigger_payment_suspension ? 'bg-red-500/20 text-red-300' : claimsResult.evidence_items.length > 0 ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'
+                        }`}>
+                          {claimsResult.trigger_payment_suspension ? 'PI REVIEW' : claimsResult.trigger_unannounced_site_visit ? 'SITE VISIT' : claimsResult.evidence_items.length > 0 ? 'AUDIT' : 'CLEAR'}
+                        </span>
+                      </div>
+
+                      <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 text-xs grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                        <div>
+                          <span className="text-slate-400 text-[10px] uppercase font-semibold">Total Paid</span>
+                          <div className="font-bold font-mono text-sm text-slate-100">${claimsResult.ramp_result.total_paid_30d.toLocaleString()}</div>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 text-[10px] uppercase font-semibold">Robust Z-Score</span>
+                          <div className="font-bold font-mono text-sm text-amber-400">{claimsResult.ramp_result.insufficient_cohort ? 'No peers' : `${claimsResult.ramp_result.robust_z_score >= 0 ? '+' : ''}${claimsResult.ramp_result.robust_z_score.toFixed(1)}`}</div>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 text-[10px] uppercase font-semibold">Impossible Daily Hrs</span>
+                          <div className="font-bold font-mono text-sm text-red-400">{claimsResult.ramp_result.impossible_hours_count}</div>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 text-[10px] uppercase font-semibold">Site Visit Advised</span>
+                          <div className="font-bold text-sm text-blue-400">{claimsResult.trigger_unannounced_site_visit ? 'YES' : 'NO'}</div>
+                        </div>
+                      </div>
+
+                      {/* Claims Evidence Items */}
+                      <div className="space-y-2">
+                        {claimsResult.evidence_items.map((ev, i) => (
+                          <div key={i} className="bg-slate-950 p-3 rounded-lg border border-slate-800 text-xs">
+                            <span className="font-mono font-bold text-red-400">[{ev.severity}] {ev.code}</span>
+                            <p className="text-slate-300 mt-1">{ev.description}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: SEED REGISTRY */}
+            {activeTab === 'seeds' && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-100">Known-Bad Seed Database (LEIE, SAM, State Terminations)</h2>
+                    <p className="text-xs text-slate-400">Matched in real-time across Layer 1 rules, graph CTEs, and Personalized PageRank.</p>
+                  </div>
+                  <span className="text-xs font-semibold px-2.5 py-1 rounded bg-slate-800 text-slate-300">{seeds.length} Active Seeds</span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-slate-400">
+                        <th className="py-2.5 px-3">Seed ID</th>
+                        <th className="py-2.5 px-3">Type</th>
+                        <th className="py-2.5 px-3">Identifier Value</th>
+                        <th className="py-2.5 px-3">Source</th>
+                        <th className="py-2.5 px-3">Sanction Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60 font-mono">
+                      {seeds.map((s, i) => (
+                        <tr key={i} className="hover:bg-slate-800/30 transition">
+                          <td className="py-2.5 px-3 text-blue-400 font-bold">{s.seed_id}</td>
+                          <td className="py-2.5 px-3">{s.identifier_type}</td>
+                          <td className="py-2.5 px-3 text-slate-200 font-bold">{s.identifier_value}</td>
+                          <td className="py-2.5 px-3">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/30">
+                              {s.source}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 font-sans text-slate-400">{s.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 4: AUDIT EXPLORER */}
+            {activeTab === 'audit' && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-100">Tamper-Evident Audit Trail</h2>
+                    <p className="text-xs text-slate-400">Cryptographically chained SHA-256 decision records for every decision.</p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      fetch('/api/audit-trail').then(r => r.json()).then(d => setAuditLogs(d));
+                    }}
+                    className="text-xs text-blue-400 hover:text-blue-300 font-semibold"
+                  >
+                    Refresh Logs
+                  </button>
+                </div>
+
+                {auditLogs.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-8 text-center">No decisions logged in this session yet.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400">
+                          <th className="py-2.5 px-3">Record ID</th>
+                          <th className="py-2.5 px-3">Event Type</th>
+                          <th className="py-2.5 px-3">App ID</th>
+                          <th className="py-2.5 px-3">Layer 1 Status</th>
+                          <th className="py-2.5 px-3">Reviewer Action</th>
+                          <th className="py-2.5 px-3">Priority</th>
+                          <th className="py-2.5 px-3">Timestamp (UTC)</th>
+                          <th className="py-2.5 px-3">SHA-256 Fingerprint</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
+                        {auditLogs.map((l, i) => (
+                          <tr key={i} className="hover:bg-slate-800/30 transition">
+                            <td className="py-2 px-3 text-blue-400 font-bold">{l.record_id}</td>
+                            <td className="py-2 px-3 text-slate-300">{l.event_type || 'SYSTEM_INFERENCE'}</td>
+                            <td className="py-2 px-3">{l.application_id}</td>
+                            <td className="py-2 px-3">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                (l.layer1_status === 'DENIED_GROUNDS' || l.layer1_status === 'GROUNDS_PENDING_HUMAN_DECISION') ? 'text-red-400 bg-red-500/20' :
+                                l.layer1_status === 'REVIEW_REQUIRED' ? 'text-amber-400 bg-amber-500/20' :
+                                'text-emerald-400 bg-emerald-500/20'
+                              }`}>
+                                {l.layer1_status}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-indigo-300">{l.reviewer_action || '—'}</td>
+                            <td className="py-2 px-3 font-bold text-slate-200">{l.advisory_priority_score}</td>
+                            <td className="py-2 px-3 text-slate-400">{l.timestamp_utc}</td>
+                            <td className="py-2 px-3 text-slate-500 truncate max-w-[200px]">{l.feature_vector_sha256}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+          </main>
+
+          {/* FOOTER */}
+          <footer className="border-t border-slate-900 bg-slate-950 py-4 px-6 text-center text-xs text-slate-500">
+            Medicaid Provider Fraud Intelligence &bull; 42 CFR 455 &bull; Synthetic Data Demo
+          </footer>
+
+        </div>
+      );
+    }
+
+    // Render React 18 application into #root
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+
+</body>
+</html>
