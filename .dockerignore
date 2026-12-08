@@ -1,0 +1,14 @@
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.git
+.github
+.vscode
+.idea
+.DS_Store
+.coverage
+htmlcov
+.pytest_cache
+*.log
+
